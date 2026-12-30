@@ -25,10 +25,16 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "qrcode.h"
+#include "led_strip.h"
 
 #include "microlink.h"
 #include "microlink_internal.h"  /* For task handle access (diagnostic) */
 #include "ml_config_httpd.h"     /* NVS WiFi override at boot */
+
+#include <errno.h>
+#include "driver/gpio.h"
+#include "lwip/sockets.h"
+#include "esp_log.h"
 
 static const char *TAG = "main";
 
@@ -335,6 +341,80 @@ static bool lifecycle_test(const microlink_config_t *config) {
 }
 #endif /* CONFIG_ML_EXAMPLE_LIFECYCLE_CYCLES > 0 */
 
+// Do not use GPIO 26-37 on this ESP32-S3: they are wired to flash/octal PSRAM.
+// Probe GPIO 4 with a multimeter to see the 3.3V pulse.
+#define POWER_GPIO   GPIO_NUM_4
+#define UDP_PORT     4242
+#define PULSE_MS     500
+/* Onboard RGB LED: GPIO 48 on DevKitC-1 v1.0, GPIO 38 on v1.1 */
+#define RGB_LED_GPIO GPIO_NUM_48
+
+static void wake_udp_task(void *pvParameters) {
+    gpio_reset_pin(POWER_GPIO);
+    gpio_set_direction(POWER_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(POWER_GPIO, 0);
+
+    /* The LED is only an indicator: carry on without it if setup fails */
+    led_strip_handle_t led = NULL;
+    led_strip_config_t led_config = {
+        .strip_gpio_num = RGB_LED_GPIO,
+        .max_leds = 1,
+    };
+    led_strip_rmt_config_t rmt_config = {
+        .resolution_hz = 10 * 1000 * 1000,
+    };
+    if (led_strip_new_rmt_device(&led_config, &rmt_config, &led) == ESP_OK) {
+        led_strip_clear(led);
+    } else {
+        ESP_LOGW("WAKE", "RGB LED init failed");
+    }
+
+    struct sockaddr_in bind_addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(UDP_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (sock < 0) {
+        ESP_LOGE("WAKE", "Unable to create socket: errno %d", errno);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (bind(sock, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
+        ESP_LOGE("WAKE", "Socket unable to bind: errno %d", errno);
+        close(sock);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGI("WAKE", "UDP listener ready on port %d", UDP_PORT);
+
+    char rx_buf[64];
+    struct sockaddr_in source_addr;
+    socklen_t socklen = sizeof(source_addr);
+
+    while (1) {
+        int len = recvfrom(sock, rx_buf, sizeof(rx_buf) - 1, 0,
+                           (struct sockaddr *)&source_addr, &socklen);
+        if (len > 0) {
+            rx_buf[len] = '\0';
+            if (strncmp(rx_buf, "WAKE", 4) == 0) {
+                ESP_LOGI("WAKE", "WAKE received! Pulsing GPIO %d for %d ms", POWER_GPIO, PULSE_MS);
+                gpio_set_level(POWER_GPIO, 1);
+                if (led) {
+                    led_strip_set_pixel(led, 0, 0, 32, 0);  /* dim green */
+                    led_strip_refresh(led);
+                }
+                vTaskDelay(pdMS_TO_TICKS(PULSE_MS));
+                gpio_set_level(POWER_GPIO, 0);
+                if (led) led_strip_clear(led);
+            }
+        }
+    }
+}
+
 /* ============================================================================
  * Main
  * ========================================================================== */
@@ -380,6 +460,8 @@ void app_main(void) {
     /* Wait for WiFi connection */
     xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_BIT,
                          pdFALSE, pdTRUE, portMAX_DELAY);
+
+    xTaskCreate(wake_udp_task, "wake_udp_task", 4096, NULL, 5, NULL);
 
     /* Initialize MicroLink
      * Auth key and device name come from Kconfig here, but microlink_init()

@@ -2,3 +2,5 @@
 dependencies:
   # Prints the interactive-login URL as a QR code on the console
   espressif/qrcode: "^0.1.0"
+  # Onboard RGB LED
+  espressif/led_strip: "^3.0.0"
