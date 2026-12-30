@@ -2,6 +2,12 @@
 
 [![ESP Component Registry](https://components.espressif.com/components/camm2325/microlink/badge.svg)](https://components.espressif.com/components/camm2325/microlink)
 
+> **This fork adds Wake on UDP:** send `WAKE` over Tailscale to pulse a GPIO and light the
+> onboard LED of an ESP32-S3. See [setup and usage](examples/basic_connect/README.md).
+
+> **This fork adds Wake on UDP:** send `WAKE` over Tailscale to pulse a GPIO and light the
+> onboard LED of an ESP32-S3. See [setup and usage](examples/basic_connect/README.md).
+
 An unofficial, Tailscale-compatible VPN client for ESP32, packaged as an ESP-IDF component.
 MicroLink puts an ESP32 on your tailnet with its own `100.x.y.z` address, so other tailnet
 devices can reach it (and it can reach them) over WireGuard, through NATs and cellular networks.
